@@ -48,7 +48,7 @@ class RetailerController extends Controller
                 'lat' => $retailer->lat,
                 'lng' => $retailer->lng,
                 'images' => $retailer->images->map(fn($img) =>
-                asset('storage/'.$img->image)
+                asset('public/storage/'.$img->image)
                 )
             ]
         ]);
@@ -61,16 +61,19 @@ class RetailerController extends Controller
         $request->validate([
             'name'   => 'required|string|max:100',
             'mobile' => 'required|string|max:15',
-            'type'   => 'required|string|max:50'
+            'type'   => 'required|string|max:50',
+            'images'   => 'nullable|array|max:5',
+            'images.*' => 'image|mimes:jpg,jpeg,png,webp|max:2048'
         ]);
 
        // return $request->all();
 
         DB::beginTransaction();
+        $uploadedPaths = [];
 
         try {
 
-            Retailer::create([
+            $retailer = Retailer::create([
                 'agent_id'  => auth()->id(),
                 'name'      => $request->name,
                 'mobile'    => $request->mobile,
@@ -83,6 +86,23 @@ class RetailerController extends Controller
                 'lng'       => $request->lng,
                 'is_active' => $request->is_active ?? 1
             ]);
+
+            if ($request->hasFile('images')) {
+
+                foreach ($request->file('images') as $img) {
+    
+                    $filename = Str::uuid() . '.' . $img->extension();
+                    $path = $img->storeAs('retailers', $filename, 'public');
+    
+                    $uploadedPaths[] = $path; 
+    
+                    RetailerImage::create([
+                        'retailer_id' => $retailer->id,
+                        'image'       => $path
+                    ]);
+                }
+                Cache::forget('retailer_images_' . $retailer->id);
+            }
 
             // ✅ clear related cache
             Cache::forget('retailers_list_'.auth()->id());
@@ -98,6 +118,12 @@ class RetailerController extends Controller
 
             DB::rollBack();
 
+            foreach ($uploadedPaths as $p) {
+                if (Storage::disk('public')->exists($p)) {
+                    Storage::disk('public')->delete($p);
+                }
+            }
+
             return response()->json([
                 'status'  => false,
                 'message' => 'Failed to add retailer',
@@ -109,7 +135,17 @@ class RetailerController extends Controller
     // ✅ POST – Edit Retailer
     public function update(Request $request, $id)
     {
+        $request->validate([
+            'name'       => 'nullable|string|max:100',
+            'mobile'     => 'nullable|string|max:15',
+            'type'       => 'nullable|string|max:50',
+            'images'     => 'nullable|array|max:5',
+            'images.*'   => 'image|mimes:jpg,jpeg,png,webp|max:2048'
+        ]);
+
         DB::beginTransaction();
+
+        $uploadedPaths = [];
 
         try {
 
@@ -129,6 +165,35 @@ class RetailerController extends Controller
                 'is_active' => $request->is_active ?? $retailer->is_active
             ]);
 
+            if ($request->hasFile('images')) {
+
+                // old images delete from storage + DB
+                $oldImages = RetailerImage::where('retailer_id', $retailer->id)->get();
+    
+                foreach ($oldImages as $old) {
+                    if ($old->image && Storage::disk('public')->exists($old->image)) {
+                        Storage::disk('public')->delete($old->image);
+                    }
+                    $old->delete();
+                }
+    
+                // upload new images
+                foreach ($request->file('images') as $img) {
+    
+                    $filename = Str::uuid() . '.' . $img->extension();
+                    $path = $img->storeAs('retailers', $filename, 'public');
+    
+                    $uploadedPaths[] = $path;
+    
+                    RetailerImage::create([
+                        'retailer_id' => $retailer->id,
+                        'image'       => $path
+                    ]);
+                }
+    
+                Cache::forget('retailer_images_' . $retailer->id);
+            }
+
             // ✅ clear cache
             Cache::forget('retailers_list_'.auth()->id());
             Cache::forget('retailer_'.$id);
@@ -143,6 +208,12 @@ class RetailerController extends Controller
         } catch (\Throwable $e) {
 
             DB::rollBack();
+
+            foreach ($uploadedPaths as $p) {
+                if (Storage::disk('public')->exists($p)) {
+                    Storage::disk('public')->delete($p);
+                }
+            }
 
             return response()->json([
                 'status'  => false,
